@@ -1,0 +1,57 @@
+name: Validate skill pack
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+
+      - name: Validate skill-pack.json, SKILL.md frontmatter, and local references
+        run: |
+          node --input-type=module - <<'EOF'
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const pack = JSON.parse(fs.readFileSync("skill-pack.json", "utf8"));
+          if (!pack.name || !pack.version || !Array.isArray(pack.skills) || pack.skills.length === 0) {
+            throw new Error("Invalid skill-pack.json contract");
+          }
+
+          for (const skill of pack.skills) {
+            const skillDir = path.join(pack.skillsPath || ".", skill);
+            const skillFile = path.join(skillDir, "SKILL.md");
+            if (!fs.existsSync(skillFile)) {
+              throw new Error(`Missing SKILL.md for ${skill}`);
+            }
+            const content = fs.readFileSync(skillFile, "utf8");
+            const fm = content.match(/^---\n([\s\S]*?)\n---/);
+            if (!fm) throw new Error(`Missing frontmatter in ${skillFile}`);
+            if (!new RegExp(`^name:\\s*${skill}\\s*$`, "m").test(fm[1])) {
+              throw new Error(`Frontmatter name mismatch in ${skillFile}`);
+            }
+            if (!new RegExp(`^\\s*version:\\s*["']?${pack.version}["']?\\s*$`, "m").test(fm[1])) {
+              throw new Error(`Frontmatter version mismatch in ${skillFile}`);
+            }
+            for (const match of content.matchAll(/\[[^\]]+\]\((references\/[^)]+)\)/g)) {
+              const target = path.join(skillDir, match[1]);
+              if (!fs.existsSync(target)) {
+                throw new Error(`Broken reference ${target} in ${skillFile}`);
+              }
+            }
+          }
+          console.log(`Validated ${pack.skills.length} skills at version ${pack.version}`);
+          EOF
